@@ -13,14 +13,14 @@
 import type { ArtifactInfo, ViewerMetric } from '../types';
 
 /** The engines compared (every id, regardless of run order). */
-export type EngineId = 'ifclite' | 'thatopen';
-export const ALL_ENGINES: EngineId[] = ['ifclite', 'thatopen'];
+export type EngineId = 'ifclite' | 'thatopen' | 'ifcnext';
+export const ALL_ENGINES: EngineId[] = ['ifclite', 'thatopen', 'ifcnext'];
 
 /** Selectable benchmark order (which engine runs / is shown first). */
 export type OrderKey = 'ifclite-first' | 'thatopen-first';
 export const ORDERS: Record<OrderKey, EngineId[]> = {
-  'ifclite-first': ['ifclite', 'thatopen'],
-  'thatopen-first': ['thatopen', 'ifclite'],
+  'ifclite-first': ['ifclite', 'thatopen', 'ifcnext'],
+  'thatopen-first': ['thatopen', 'ifclite', 'ifcnext'],
 };
 
 /**

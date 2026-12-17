@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import wasm from 'vite-plugin-wasm';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 // Some @ifc-lite packages publish sourceMappingURL comments that point to
@@ -53,6 +53,13 @@ try {
 } catch (e) {
   console.warn('[vite] Failed to copy ThatOpen assets:', (e as Error).message);
 }
+
+// Keep the viewer, module workers, CSS and WASM together. The workers
+// resolve sibling modules relative to import.meta.url, including on Pages.
+cpSync(resolve('node_modules/@chuongmep/ifcnext-web'), resolve('public/ifcnext'), {
+  recursive: true,
+  filter: (path) => !path.endsWith('.md') && !path.endsWith('package.json'),
+});
 
 // GitHub Pages serves the site from /<repo>/; the workflow sets BASE_PATH.
 export default defineConfig({
