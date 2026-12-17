@@ -1,22 +1,16 @@
-# IFClite vs ThatOpen
+# IFClite vs ThatOpen vs ifc-next
 
 > Created by **GitHub Copilot** (Claude Sonnet 4.6).
 
-A side-by-side runtime comparison of two fully client-side IFC pipelines, built with **React 19 + TypeScript + Vite 8**.
+Compare three client-side IFC viewers on the same file. Each run shows one live model. The comparison table and logs retain the results for all three engines.
 
-| Left | Right |
-|------|-------|
-| **IFClite** — WebGPU renderer | **ThatOpen** — Three.js / WebGL2 renderer |
+## Running a comparison
 
-## Features
+1. Choose **Browse** and select an IFC file. The app stores the file in IndexedDB and clears previous results.
+2. Select **Run IFClite**, **Run ThatOpen** or **Run ifc-next**. The timer starts after viewer initialization and stops at render readiness.
+3. For independent measurements, fully restart the browser before running each other engine. Return to the same origin and browser profile. Results persist in localStorage. Use **Clear metrics** to reset them.
 
-- Single `.ifc` file selection runs an **isolated benchmark with a page reload between engines**: IFClite is measured on a fresh page, the page reloads, then ThatOpen is measured on a fresh page. Each engine starts on a clean V8 heap, so the open-time timing is an honest per-engine figure (IFClite does most of its work on the main thread, so a shared/concurrent run would skew it). The file is stashed in IndexedDB and the run phase + results in `sessionStorage` to survive the reload. Final screen shows ThatOpen's live 3D plus both engines' isolated metrics (IFClite's panel is hydrated from its stored result).
-- Docked **comparison panel**: a side-by-side IFClite-vs-ThatOpen metrics table with per-row winner highlighting and speed/size ratios, plus a two-column logs view and artifact download links
-- Per-viewer HUD with a live **model-open timer**
-- Click an element in either viewer to **orbit the camera around the selected object**
-- IFClite selected element is highlighted directly in the WebGPU renderer
-- Artifacts (`.bos`, JSON, `.frag`) persisted to OPFS when available
-- Reset view button per viewer
+Detail controls affect IFClite and ThatOpen. The parallel and instancing controls apply to IFClite. ifc-next uses its own worker and tessellation defaults. Parse and conversion cover different work in each engine. Use **Open time** to compare the complete load up to rendering. A dash means the metric was unavailable. IFClite and ThatOpen also measure cache re-open and export artifacts.
 
 ## Stack
 
@@ -37,7 +31,11 @@ A side-by-side runtime comparison of two fully client-side IFC pipelines, built 
 | `@thatopen/components-front` | `PostproductionRenderer` (Three.js + post-processing) |
 | `@thatopen/fragments` | Fragment streaming worker and `.frag` binary format |
 | `web-ifc` | WASM IFC parser used internally by ThatOpen |
-| `three` | Three.js r186 — scene graph for the ThatOpen side |
+| `three` | Three.js r187 — scene graph for the ThatOpen side |
+
+### ifc-next pipeline
+
+The official `@chuongmep/ifcnext-web` viewer uses Three.js, WebGL2 and WASM workers. The adapter disables its persistent tile cache for each cold run. It waits for conversion and for the visible tiles to be drawn. Products and tiles have their own rows because their counts have different meanings from entities and meshes. No sibling checkout or CDN is required.
 
 ### Dev/build tooling
 
@@ -56,20 +54,22 @@ npm run build     # production build to dist/
 npm run preview   # preview production build locally
 ```
 
-> **Browser requirements:** WebGPU (for the IFClite side) is available in Chrome 113+, Edge 113+, and Safari 18+. Firefox does not yet support WebGPU. Both sides require `SharedArrayBuffer`, which needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` — the dev server and preview server set these automatically.
+> IFClite requires WebGPU. ThatOpen and ifc-next require WebGL2. Use localhost or HTTPS. The dev and preview servers set cross-origin isolation headers for threaded WASM.
 
 ## Project structure
 
 ```
 src/
-  App.tsx              # Application shell, split layout, shared file input, per-viewer state
+  App.tsx              # Application shell, single active viewer, shared file input, per-viewer state
   types.ts             # Shared TypeScript interfaces (ViewerAdapter, ViewerState, etc.)
   lib/
     ifc-tree.ts        # Shared spatial-tree/entity-index helpers for IFClite + ThatOpen
     ifclite.ts         # IFClite ViewerAdapter — geometry streaming, renderer init, quality/select/pan controls
+    ifcnext.ts         # ifc-next viewer, tile progress and render timing
     thatopen.ts        # ThatOpen ViewerAdapter — world setup, IFC→fragments pipeline + selection bridge
     file-system.ts     # OPFS persistence helpers
 public/
+  ifcnext/             # Viewer modules, CSS, workers and WASM copied by Vite
   thatopen-worker.mjs  # Copied from @thatopen/fragments at build time
   wasm/                # web-ifc WASM binaries (web-ifc.wasm, web-ifc-mt.wasm), copied at build time
 ```
@@ -85,7 +85,7 @@ public/
 - IFClite viewport picking uses `renderer.pick(...)` and passes `selectedId` into `renderer.render(...)` for in-view highlight.
 - ThatOpen viewport picking uses `@thatopen/components-front` `Highlighter` and maps selected IDs to shared entity summaries.
 - Spatial trees are built from a shared helper (`src/lib/ifc-tree.ts`) for consistent output across both viewers.
-- Both viewer adapters are loaded via dynamic `import()` inside the React init effect, so Vite emits them as separate async chunks. The app shell loads first; viewer chunks are fetched in parallel once the canvas elements are mounted.
+- The app imports each adapter on demand when its run starts.
 - IFClite artifacts: `metrics.json` and `model.bos` (parquet/BOS geometry export, best-effort). CSV export was dropped when `@ifc-lite/export` removed `CSVExporter` in v2.
 - ThatOpen artifacts: `<model>.frag` binary fragment buffer and `metrics.json`.
 - Orbit-around-selection: IFClite raycasts the clicked surface point and calls `camera.setOrbitCenter(...)`; ThatOpen reads the selected element's bounding box (`model.getBoxes`) and calls `controls.setOrbitPoint(...)`.

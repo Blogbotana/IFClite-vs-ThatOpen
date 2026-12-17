@@ -11,6 +11,7 @@
   --text-faint: rgba(242, 245, 244, 0.4);
   --ifclite: #ffb072;
   --thatopen: #7fd8c7;
+  --ifcnext: #a3baff;
   --win: #62d68c;
   --radius: 14px;
   --radius-sm: 9px;
@@ -55,6 +56,7 @@ input {
 /* --------------------------------------------------------------------------- topbar */
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 10px;
@@ -267,6 +269,9 @@ input {
   box-shadow: 0 0 10px rgba(255, 176, 114, 0.6);
 }
 
+.viewer-dot.ifcnext, .viewer-progress-bar.ifcnext { background: var(--ifcnext); }
+.cmp-engine.ifcnext { color: var(--ifcnext); }
+
 .viewer-dot.thatopen {
   background: var(--thatopen);
   box-shadow: 0 0 10px rgba(127, 216, 199, 0.6);
@@ -351,6 +356,8 @@ input {
   pointer-events: none;
   z-index: 5;
 }
+
+.canvas-shell.ifcnext .viewer-hud { right: 112px; }
 
 .hud-label {
   font-size: 0.6rem;

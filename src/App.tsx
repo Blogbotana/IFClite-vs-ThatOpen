@@ -37,7 +37,7 @@ import type {
   ViewerState,
 } from './types';
 
-type Accent = 'ifclite' | 'thatopen';
+type Accent = EngineId;
 
 interface EngineDef {
   id: EngineId;
@@ -49,6 +49,7 @@ interface EngineDef {
 
 const ENGINE_DEFS: Record<EngineId, EngineDef> = {
   ifclite: { id: 'ifclite', title: 'IFClite', subtitle: 'WebGPU', accent: 'ifclite', kind: 'canvas' },
+  ifcnext: { id: 'ifcnext', title: 'ifc-next', subtitle: 'WASM / WebGL2', accent: 'ifcnext', kind: 'host' },
   thatopen: { id: 'thatopen', title: 'ThatOpen', subtitle: 'web-ifc', accent: 'thatopen', kind: 'host' },
 };
 
@@ -61,6 +62,10 @@ async function createAdapter(id: EngineId, el: HTMLElement): Promise<ViewerAdapt
       parallel: getRunParallel(),
       instancing: getRunInstancing(),
     });
+  }
+  if (id === 'ifcnext') {
+    const { createIfcNextAdapter } = await import('./lib/ifcnext');
+    return createIfcNextAdapter(el as HTMLDivElement);
   }
   const { createThatOpenAdapter } = await import(/* webpackChunkName: "viewer-thatopen" */ './lib/thatopen');
   return createThatOpenAdapter(el as HTMLDivElement, { circleSegments: DETAIL_CIRCLE_SEGMENTS[detail] });
@@ -183,7 +188,7 @@ function useViewerState(title: string) {
           ...current,
           busy: false,
           error,
-          openMs: current.openStartedAt !== undefined ? performance.now() - current.openStartedAt : current.openMs,
+          openMs: undefined,
           logs: [...current.logs, `${title}: ERROR ${error}`],
         }));
       },
@@ -268,7 +273,7 @@ const COMPARE_ROWS: CompareRow[] = [
   { label: 'End-to-end', get: (s) => viewerLabelValue(s.metrics, 'End-to-end time'), kind: 'time' },
   {
     label: 'Parse / convert',
-    get: (s, id) => viewerLabelValue(s.metrics, id === 'thatopen' ? 'IFC conversion time' : 'IFC parsing time'),
+    get: (s, id) => viewerLabelValue(s.metrics, id === 'ifclite' ? 'IFC parsing time' : 'IFC conversion time'),
     kind: 'time',
   },
   { label: 'Render ready', get: (s) => viewerLabelValue(s.metrics, 'Render ready time'), kind: 'time' },
@@ -283,6 +288,8 @@ const COMPARE_ROWS: CompareRow[] = [
     label: 'Meshes / Fragments',
     get: (s, id) => viewerLabelValue(s.metrics, id === 'thatopen' ? 'Fragments' : 'Meshes'),
   },
+  { label: 'Products', get: (s) => viewerLabelValue(s.metrics, 'Products') },
+  { label: 'Tiles', get: (s) => viewerLabelValue(s.metrics, 'Tiles') },
   { label: 'Schema', get: (s) => viewerLabelValue(s.metrics, 'Schema') },
 ];
 
@@ -291,7 +298,7 @@ function ComparisonTable({ engines }: { engines: CompareEngine[] }) {
   const hasData = engines.some((e) => e.state.metrics.length > 0);
 
   if (!hasData) {
-    return <div className="cmp-empty">Open an IFC file — each engine is benchmarked on its own fresh page, then compared here.</div>;
+    return <div className="cmp-empty">Browse for an IFC file, then run each engine to compare results here.</div>;
   }
 
   return (
@@ -305,7 +312,7 @@ function ComparisonTable({ engines }: { engines: CompareEngine[] }) {
         ))}
       </div>
       {COMPARE_ROWS.map((row) => {
-        const values = engines.map((e) => row.get(e.state, e.def.id));
+        const values = engines.map((e) => e.state.error ? '—' : row.get(e.state, e.def.id));
         const nums = values.map((v) => (row.kind ? parseMetricNumber(v) : null));
         const valid = nums.filter((n): n is number => n !== null);
 
@@ -519,13 +526,13 @@ function ViewerPanel({
       </header>
 
       <div className="viewer-top">
-        <div className="canvas-shell">
+        <div className={`canvas-shell ${def.id}`}>
           {def.kind === 'canvas' ? (
             <canvas ref={elRef as React.RefObject<HTMLCanvasElement | null>} className="viewer-canvas" />
           ) : (
             <div ref={elRef as React.RefObject<HTMLDivElement | null>} className="viewer-host" />
           )}
-          {note && <div className="viewport-note">{note}</div>}
+          {(state.error || note) && <div className="viewport-note">{state.error || note}</div>}
           <ViewerHud state={state} />
           {showProgress && (
             <div className="viewer-progress" aria-hidden="true">
@@ -540,23 +547,29 @@ function ViewerPanel({
 
 export default function App() {
   const ifcLiteCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const nextHostRef = useRef<HTMLDivElement | null>(null);
+  const nextAdapterRef = useRef<ViewerAdapter | null>(null);
   const thatOpenHostRef = useRef<HTMLDivElement | null>(null);
   const ifcLiteAdapterRef = useRef<ViewerAdapter | null>(null);
   const thatOpenAdapterRef = useRef<ViewerAdapter | null>(null);
 
   const elRefs: Record<EngineId, React.RefObject<HTMLCanvasElement | null> | React.RefObject<HTMLDivElement | null>> = {
     ifclite: ifcLiteCanvasRef,
+    ifcnext: nextHostRef,
     thatopen: thatOpenHostRef,
   };
   const adapterRefs: Record<EngineId, React.MutableRefObject<ViewerAdapter | null>> = {
     ifclite: ifcLiteAdapterRef,
+    ifcnext: nextAdapterRef,
     thatopen: thatOpenAdapterRef,
   };
 
   const sIfc = useViewerState('IFClite');
+  const sNext = useViewerState('ifc-next');
   const sThat = useViewerState('ThatOpen');
   const states: Record<EngineId, { state: ViewerState; api: ViewerApi }> = {
     ifclite: sIfc,
+    ifcnext: sNext,
     thatopen: sThat,
   };
 
@@ -640,13 +653,14 @@ export default function App() {
         }
       } catch (e) {
         error = e instanceof Error ? e.message : String(e);
+        logs.push(error);
         if (!disposed) api.setError(error);
       }
 
       // Headline open time = render-ready (model on screen), not full load
       // (which includes the artifact export). Fall back to full load if the
       // adapter never signalled onReady (e.g. it errored before render-ready).
-      const openMs = openMsAtReady ?? performance.now() - startedAt;
+      const openMs = error ? undefined : openMsAtReady ?? performance.now() - startedAt;
 
       // Warm re-open: reload the geometry the cold load just cached (no parse,
       // no CSG) and time it. Only for adapters that implement reopen().
@@ -717,7 +731,15 @@ export default function App() {
       if (!disposed) setPhase('done');
     };
 
-    void orchestrate();
+    void orchestrate().catch((cause: unknown) => {
+      if (disposed || phase === 'idle' || phase === 'done') return;
+      createdAdapter?.dispose();
+      adapterRefs[phase].current = null;
+      const error = cause instanceof Error ? cause.message : String(cause);
+      states[phase].api.setError(error);
+      saveEngineResult(phase, { error, logs: [error], artifacts: [], metrics: [] });
+      setPhase('done');
+    });
 
     return () => {
       // Only stop async continuation — do NOT dispose the adapter, so the rendered
@@ -774,7 +796,7 @@ export default function App() {
   const measuringDef = measuring ? ENGINE_DEFS[phase as EngineId] : null;
   const statusLabel = measuringDef ? `Measuring ${measuringDef.title}…` : null;
 
-  // One canvas shows the active engine; the comparison table shows BOTH engines'
+  // One canvas shows the active engine; the comparison table shows all engines'
   // results, hydrated from localStorage (so the other engine's stays visible).
   const activeDef = ENGINE_DEFS[activeEngine];
   const compareEngines: CompareEngine[] = ALL_ENGINES.map((id) => ({
@@ -810,7 +832,7 @@ export default function App() {
           ))}
         </div>
 
-        <label className="detail-control" title="Curved-surface tessellation detail (ifc-lite tessellationQuality / ThatOpen CIRCLE_SEGMENTS)">
+        <label className="detail-control" title="Curved-surface tessellation detail (ifc-lite tessellationQuality / ThatOpen CIRCLE_SEGMENTS). ifc-next uses its defaults.">
           <span className="detail-label">Detail</span>
           <select
             className="detail-select"
@@ -828,7 +850,7 @@ export default function App() {
           className="order-toggle"
           role="group"
           aria-label="ifc-lite threads"
-          title="ifc-lite geometry: multi-core worker pool (processParallel) vs single thread (processStreaming). ThatOpen always uses its own worker."
+          title="ifc-lite geometry: multi-core worker pool (processParallel) vs single thread (processStreaming). ThatOpen and ifc-next use their own workers."
         >
           {[
             { on: true, label: 'Multi-core' },
@@ -899,7 +921,7 @@ export default function App() {
           padding: '8px 12px',
           borderRadius: '8px',
           background: 'rgba(180,83,9,0.12)',
-          color: '#b45309',
+          color: '#ffc58a',
           fontSize: '13px',
           lineHeight: 1.45,
         }}

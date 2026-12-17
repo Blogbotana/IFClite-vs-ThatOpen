@@ -23446,19 +23446,27 @@ class SectionGenerator {
       }
     }
     const trueIndices = [];
+    const closedShapes = [];
     for (const [id, shape] of shapes) {
-      if (openShapes.has(id)) {
-        continue;
-      }
+      if (!openShapes.has(id)) closedShapes.push(shape);
+    }
+    for (const { outer, holes } of SectionGenerator.nestContours(
+      closedShapes,
+      all2DVertices
+    )) {
       const vertices2 = [];
+      const holeIndices = [];
       const indexMap = /* @__PURE__ */ new Map();
       let counter = 0;
-      for (const index of shape) {
-        const vertex = all2DVertices[index];
-        vertices2.push(vertex[0], vertex[1]);
-        indexMap.set(counter++, index);
+      for (const contour of [outer, ...holes]) {
+        if (contour !== outer) holeIndices.push(counter);
+        for (const index of contour) {
+          const vertex = all2DVertices[index];
+          vertices2.push(vertex[0], vertex[1]);
+          indexMap.set(counter++, index);
+        }
       }
-      const result = earcut$1(vertices2);
+      const result = holeIndices.length ? earcut$1(vertices2, holeIndices) : earcut$1(vertices2);
       for (const index of result) {
         const trueIndex = indexMap.get(index);
         if (trueIndex === void 0) {
@@ -23468,6 +23476,81 @@ class SectionGenerator {
       }
     }
     return trueIndices;
+  }
+  /**
+   * Groups closed contours into outer contours and their holes, by nesting
+   * depth (even-odd): a contour inside an outer contour is its hole, a contour
+   * inside that hole is an outer contour again, and so on. The parent of a
+   * contour is the smallest contour that contains it.
+   */
+  static nestContours(contours, points) {
+    if (contours.length < 2) {
+      return contours.map((outer) => ({ outer, holes: [] }));
+    }
+    const info = contours.map((contour) => {
+      let area2 = 0;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < contour.length; i++) {
+        const [x1, y1] = points[contour[i]];
+        const [x2, y2] = points[contour[(i + 1) % contour.length]];
+        area2 += x1 * y2 - x2 * y1;
+        if (x1 < minX) minX = x1;
+        if (y1 < minY) minY = y1;
+        if (x1 > maxX) maxX = x1;
+        if (y1 > maxY) maxY = y1;
+      }
+      return { contour, area: Math.abs(area2) / 2, minX, minY, maxX, maxY };
+    });
+    info.sort((a, b) => b.area - a.area);
+    const inside = (x, y, contour) => {
+      let result2 = false;
+      for (let i = 0, j = contour.length - 1; i < contour.length; j = i++) {
+        const [xi, yi] = points[contour[i]];
+        const [xj, yj] = points[contour[j]];
+        if (yi > y !== yj > y && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
+          result2 = !result2;
+        }
+      }
+      return result2;
+    };
+    const parents = new Array(info.length).fill(-1);
+    const depths = new Array(info.length).fill(0);
+    for (let i = 1; i < info.length; i++) {
+      const child = info[i];
+      const [vx, vy] = points[child.contour[0]];
+      const cx = (child.minX + child.maxX) / 2;
+      const cy = (child.minY + child.maxY) / 2;
+      const px = vx + (cx - vx) * 1e-3;
+      const py = vy + (cy - vy) * 1e-3;
+      for (let j = i - 1; j >= 0; j--) {
+        const parent = info[j];
+        if (parent.area <= child.area) continue;
+        if (child.minX < parent.minX || child.minY < parent.minY || child.maxX > parent.maxX || child.maxY > parent.maxY) {
+          continue;
+        }
+        if (!inside(px, py, parent.contour)) continue;
+        parents[i] = j;
+        depths[i] = depths[j] + 1;
+        break;
+      }
+    }
+    const result = [];
+    const resultIndex = /* @__PURE__ */ new Map();
+    for (let i = 0; i < info.length; i++) {
+      if (depths[i] % 2 === 0) {
+        resultIndex.set(i, result.length);
+        result.push({ outer: info[i].contour, holes: [] });
+      }
+    }
+    for (let i = 0; i < info.length; i++) {
+      if (depths[i] % 2 === 1) {
+        result[resultIndex.get(parents[i])].holes.push(info[i].contour);
+      }
+    }
+    return result;
   }
   updatePlane2DCoordinateSystem() {
     this._plane2DCoordinateSystem = new Matrix4();
@@ -26270,6 +26353,31 @@ class BoxUtils {
   }
 }
 class FaceUtils {
+  /**
+   * The unit normal of a planar polygon by Newell's method, using all its
+   * points, so collinear runs (e.g. its first three points) do not matter.
+   * @param points - x, y, z of each point, one after the other.
+   * @param count - How many points of `points` form the polygon.
+   * @param result - Where to write the normal.
+   */
+  static getPolygonNormal(points, count, result) {
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    for (let i = 0; i < count; i++) {
+      const j = (i + 1) % count;
+      const x1 = points[i * 3];
+      const y1 = points[i * 3 + 1];
+      const z1 = points[i * 3 + 2];
+      const x2 = points[j * 3];
+      const y2 = points[j * 3 + 1];
+      const z2 = points[j * 3 + 2];
+      nx += (y1 - y2) * (z1 + z2);
+      ny += (z1 - z2) * (x1 + x2);
+      nz += (x1 - x2) * (y1 + y2);
+    }
+    return result.set(nx, ny, nz).normalize();
+  }
   static getEarcutDimensions(normal) {
     const absX = Math.abs(normal.x);
     const absY = Math.abs(normal.y);
@@ -28021,16 +28129,11 @@ class ShellFaceRaycaster {
         points.push(buffer[index], buffer[index + 1], buffer[index + 2]);
       }
     }
-    const a = new Vector3();
-    const b = new Vector3();
-    const c = new Vector3();
-    a.set(points[0], points[1], points[2]);
-    b.set(points[3], points[4], points[5]);
-    c.set(points[6], points[7], points[8]);
-    const tri = new Triangle();
-    tri.set(a, b, c);
-    const normal = new Vector3();
-    tri.getNormal(normal);
+    const normal = FaceUtils.getPolygonNormal(
+      points,
+      outer.length,
+      new Vector3()
+    );
     const [dim1, dim2] = FaceUtils.getEarcutDimensions(normal);
     const projectedPoints = [];
     for (let i = 0; i < points.length; i += 3) {
@@ -31745,6 +31848,8 @@ class VirtualMemoryController {
 class VirtualTilesController {
   meshes;
   tilesUpdated = false;
+  /** `generate` is still building the tiles (it yields between steps): updates wait for it, see `update`. */
+  _generating = false;
   static _graphicMemoryConsumed = 0;
   _sampleAmount;
   _tileDimension;
@@ -31753,6 +31858,14 @@ class VirtualTilesController {
   _virtualMeshes = /* @__PURE__ */ new Map();
   _meshConnection;
   _samples;
+  /**
+   * Highlight ids are reclaimed when nothing is highlighted (`forgetHighlights`) and the same numbers handed out again for
+   * other definitions, so comparing ids alone said «unchanged» and the meshes kept the old colour (#344). Each reclaim starts
+   * a new highlight generation; a sample remembers the generation it was last written in, and a cached highlight id from an
+   * older generation compares as changed. Checked per sample when the tile pass reaches it, so a reclaim costs nothing.
+   */
+  _sampleHighlightGeneration;
+  _highlightGeneration = 0;
   _tileIdGenerator = new CRC();
   _tiles = /* @__PURE__ */ new Map();
   _tilesChanged = /* @__PURE__ */ new Set();
@@ -31845,6 +31958,7 @@ class VirtualTilesController {
     this.meshes = data.model.meshes();
     this._sampleAmount = this.meshes.samplesLength();
     this._samples = new ItemConfigController(this._sampleAmount);
+    this._sampleHighlightGeneration = new Uint8Array(this._sampleAmount);
     this._samplesDimensions = new Int32Array(this._sampleAmount);
     this._sampleLodClass = new Uint8Array(this._sampleAmount);
     this._sampleLodState = new Uint8Array(this._sampleAmount);
@@ -31854,6 +31968,17 @@ class VirtualTilesController {
     this._tileBySample = new Array(this._sampleAmount);
     this._lodBySample = new Array(this._sampleAmount);
     this.init();
+  }
+  /**
+   * The highlight ids were reclaimed (`VirtualMaterialController.reclaimHighlights`): every sample that held one is compared as
+   * changed on the next pass, whatever number it gets now (#344).
+   */
+  forgetHighlights() {
+    this._highlightGeneration++;
+    if (this._highlightGeneration > 255) {
+      this._highlightGeneration = 1;
+      this._sampleHighlightGeneration.fill(0);
+    }
   }
   restart() {
     this.resetUpdateProcess();
@@ -31883,19 +32008,78 @@ class VirtualTilesController {
     }
   }
   async generate(onProgress, throwIfAborted) {
+    this._generating = true;
+    try {
+      await this.generateTiles(onProgress, throwIfAborted);
+    } finally {
+      this._generating = false;
+    }
+  }
+  async generateTiles(onProgress, throwIfAborted) {
     for (const [, mesh] of this._virtualMeshes) {
       mesh.setupTemplates();
     }
     const step = Math.max(1, Math.floor(this._sampleAmount / 20));
-    for (let i = 0; i < this._sampleAmount; i++) {
-      this.generateSampleInTiles(this._samplesDimensions[i]);
-      if (i % step === 0) {
-        onProgress?.(i / this._sampleAmount);
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        throwIfAborted?.();
+    const yielder = VirtualTilesController.createYielder();
+    try {
+      for (let i = 0; i < this._sampleAmount; i++) {
+        this.generateSampleInTiles(this._samplesDimensions[i]);
+        if (i % step === 0) {
+          onProgress?.(i / this._sampleAmount);
+          await yielder.wait();
+          throwIfAborted?.();
+        }
       }
+    } finally {
+      yielder.close();
     }
     this.setupTileVisibilityAndHighlight();
+  }
+  /**
+   * A way to give the event loop a turn without the minimum delay of a
+   * timer. In a browser or a worker it is a message posted to a channel of
+   * our own: a task like any other, so messages that were already waiting
+   * (an abort) are delivered first. Node handles a port's messages in a row
+   * without letting anything else in, so setImmediate is used there.
+   * Falls back to a timer where there is neither.
+   */
+  static createYielder() {
+    if (typeof setImmediate === "function") {
+      return {
+        wait: () => new Promise((resolve) => {
+          setImmediate(resolve);
+        }),
+        close: () => {
+        }
+      };
+    }
+    if (typeof MessageChannel === "undefined") {
+      return {
+        wait: () => new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        }),
+        close: () => {
+        }
+      };
+    }
+    const { port1, port2 } = new MessageChannel();
+    let resume = null;
+    port1.onmessage = () => {
+      const resolve = resume;
+      resume = null;
+      resolve?.();
+    };
+    return {
+      wait: () => new Promise((resolve) => {
+        resume = resolve;
+        port2.postMessage(null);
+      }),
+      close: () => {
+        port1.onmessage = null;
+        port1.close();
+        port2.close();
+      }
+    };
   }
   setupView(view) {
     const previous = this._virtualView;
@@ -32005,6 +32189,10 @@ class VirtualTilesController {
     return result;
   }
   async update(time) {
+    if (this._generating) {
+      this.notifyUpdateFinished();
+      return;
+    }
     this.updateTiles(time);
     for (const tileId of this._tilesChanged) {
       const tile = this._tiles.get(tileId);
@@ -32401,7 +32589,8 @@ class VirtualTilesController {
   }
   hasHighlightChanged(id, highlight) {
     const currentHighlight = this._samples.getHighlight(id);
-    return highlight !== currentHighlight;
+    if (highlight !== currentHighlight) return true;
+    return currentHighlight !== 0 && this._sampleHighlightGeneration[id] !== this._highlightGeneration;
   }
   hasVisibleChanged(id, visible) {
     const currentVisible = this._samples.visible(id);
@@ -32466,6 +32655,7 @@ class VirtualTilesController {
   setSample(id, vis, high, lod) {
     this._samples.setVisible(id, vis);
     this._samples.setHighlight(id, high);
+    this._sampleHighlightGeneration[id] = this._highlightGeneration;
     const tileIds = this.getTileIds(id, lod);
     if (tileIds === void 0) return;
     MiscHelper.forEach(tileIds, (tileId) => {
@@ -34050,7 +34240,7 @@ function getIdsDelta(model, requests) {
   };
 }
 const FRAGMENTS_GENERATOR = "@thatopen/fragments";
-const FRAGMENTS_VERSION = "3.6.0";
+const FRAGMENTS_VERSION = "3.6.2";
 function getProvenanceMetadata() {
   return {
     generator: FRAGMENTS_GENERATOR,
@@ -35135,6 +35325,9 @@ function edit(model, requests, config) {
   for (let i = 0; i < prevAttrLength; i++) {
     const currentId = model.localIds(i);
     if (itemsToDelete.has(currentId)) {
+      continue;
+    }
+    if (delta && !deltaItemIds.has(currentId)) {
       continue;
     }
     const current = model.attributes(i);
@@ -38095,6 +38288,50 @@ class VirtualBoxController {
     this.fullBox.union(this._temp.box);
   }
 }
+const RELATION_NAMES_VTABLE_OFFSET = 30;
+function isStringVector(bb, pos) {
+  const size = bb.capacity();
+  if (pos < 0 || pos + 4 > size) return false;
+  const length = bb.readUint32(pos);
+  if (pos + 4 + length * 4 > size) return false;
+  for (let i = 0; i < length; i++) {
+    const at = pos + 4 + i * 4;
+    const str = at + bb.readUint32(at);
+    if (str + 4 > size) return false;
+    const strLength = bb.readUint32(str);
+    const end = str + 4 + strLength;
+    if (end >= size || bb.readUint8(end) !== 0) return false;
+  }
+  return true;
+}
+function isTable(bb, pos) {
+  const size = bb.capacity();
+  if (pos < 0 || pos + 4 > size) return false;
+  const vtable = pos - bb.readInt32(pos);
+  if (vtable < 0 || vtable + 4 > size) return false;
+  const vtableSize = bb.readUint16(vtable);
+  const objectSize = bb.readUint16(vtable + 2);
+  return vtableSize >= 4 && vtableSize % 2 === 0 && objectSize >= 4;
+}
+function hasPre32Layout(model) {
+  const bb = model.bb;
+  if (!bb) return false;
+  const offset = bb.__offset(model.bb_pos, RELATION_NAMES_VTABLE_OFFSET);
+  if (!offset) return false;
+  const target = bb.__indirect(model.bb_pos + offset);
+  return !isStringVector(bb, target) && isTable(bb, target);
+}
+class OutdatedFragmentsFileError extends Error {
+  constructor() {
+    super(
+      "Fragments: this .frag file was made with an old version of @thatopen/fragments (3.0 or 3.1), and this version can not read it. Please convert the original file (e.g. the IFC) again with this version."
+    );
+    this.name = "OutdatedFragmentsFileError";
+  }
+}
+function assertReadableLayout(model) {
+  if (hasPre32Layout(model)) throw new OutdatedFragmentsFileError();
+}
 class GridsController {
   _fragments;
   constructor(virtualFragmentsModel) {
@@ -38220,6 +38457,7 @@ class HighlightHelper {
     }
     if (nothingHighlighted) {
       model.materials.reclaimHighlights();
+      model.tiles.forgetHighlights();
     }
     model.tiles.restart();
   }
@@ -39477,7 +39715,9 @@ class VirtualFragmentsModel {
   setupModel(data) {
     const uintArray = new Uint8Array(data);
     const byteBuffer = new ByteBuffer(uintArray);
-    return Model.getRootAsModel(byteBuffer);
+    const model = Model.getRootAsModel(byteBuffer);
+    assertReadableLayout(model);
+    return model;
   }
   _onTransferMaterial = (data, trans) => {
     if (!this._connection) return void 0;
